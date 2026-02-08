@@ -9,9 +9,10 @@ import TimelineView from './TimelineView';
 import NetworkMetricsPanel from './NetworkMetricsPanel';
 import { SurgeModeAlert, IntelligenceStatusPanel } from './IntelligenceComponents';
 import JudgePanel from './JudgePanel';
+import { getBackendUrl, getWebSocketUrl } from './config';
 
-const BACKEND_URL = 'http://localhost:8000';
-const WS_URL = 'ws://localhost:8000/ws';
+const BACKEND_URL = getBackendUrl();
+const WS_URL = getWebSocketUrl();
 
 /**
  * Dashboard Component - Command Center Interface
@@ -26,6 +27,8 @@ function Dashboard() {
   const [currentTime, setCurrentTime] = useState(new Date());
   const [intelligenceData, setIntelligenceData] = useState(null);
   const [queueDepth, setQueueDepth] = useState(0);
+  const [activeTab, setActiveTab] = useState('overview');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   // Update clock every second
   useEffect(() => {
@@ -135,9 +138,10 @@ function Dashboard() {
           setIncidents(prev => prev.map(inc => 
             inc.id === data.incident.id ? data.incident : inc
           ));
+          // Update freed resource with restored position
           if (data.freed_resource) {
             setResources(prev => prev.map(r => 
-              r.id === data.freed_resource ? { ...r, available: true } : r
+              r.id === data.freed_resource.id ? data.freed_resource : r
             ));
           }
           break;
@@ -228,71 +232,177 @@ function Dashboard() {
       <div style={styles.header}>
         <div style={styles.headerLeft}>
           <h1 style={styles.title}>🚨 CrisisNet 5G</h1>
-          <span style={styles.subtitle}>Real-Time Disaster Response Platform</span>
+          <span style={styles.subtitle}>Real-Time Disaster Response Command Center</span>
         </div>
-        <div style={styles.headerInfo}>
-          <span style={{
-            ...styles.badge,
-            backgroundColor: wsConnected ? '#10b981' : '#ef4444',
-            animation: wsConnected ? 'pulse 2s infinite' : 'none'
-          }}>
-            {wsConnected ? '● Connected' : '● Disconnected'}
-          </span>
-          <span style={{
-            ...styles.badge,
-            backgroundColor: networkMode === 'good' ? '#10b981' : 
-                           networkMode === 'degraded' ? '#f59e0b' : '#ef4444'
-          }}>
-            Network: {networkMode.toUpperCase()}
-          </span>
-          <span style={styles.badge}>
-            🕒 {currentTime.toLocaleTimeString()}
-          </span>
+        <div style={styles.headerRight}>
+          <div style={styles.statusGroup}>
+            <div style={{
+              ...styles.statusBadge,
+              backgroundColor: wsConnected ? '#10b981' : '#ef4444',
+            }}>
+              <span style={styles.statusDot}>●</span>
+              {wsConnected ? 'Connected' : 'Disconnected'}
+            </div>
+            <div style={{
+              ...styles.statusBadge,
+              backgroundColor: networkMode === 'good' ? '#10b981' : 
+                             networkMode === 'degraded' ? '#f59e0b' : '#ef4444'
+            }}>
+              <span style={styles.statusDot}>●</span>
+              {networkMode.toUpperCase()}
+            </div>
+          </div>
+          <div style={styles.clockBadge}>
+            <span style={styles.clockIcon}>🕒</span>
+            {currentTime.toLocaleTimeString()}
+          </div>
         </div>
       </div>
 
+      {/* Surge Mode Alert - Top Banner */}
+      {intelligenceData && intelligenceData.surge && (
+        <SurgeModeAlert surgeMetrics={intelligenceData.surge} />
+      )}
+
       {/* Main Content */}
-      <div style={styles.content}>
-        {/* Left: Map */}
-        <div style={styles.mapContainer}>
+      <div style={styles.mainContent}>
+        {/* Map Section */}
+        <div style={styles.mapSection}>
           <MapView incidents={incidents} resources={resources} />
+          
+          {/* Quick Stats Overlay */}
+          <div style={styles.quickStats}>
+            <div style={styles.statCard}>
+              <div style={styles.statIcon}>🚨</div>
+              <div style={styles.statInfo}>
+                <div style={styles.statValue}>{incidents.filter(i => i.status === 'pending').length}</div>
+                <div style={styles.statLabel}>Active</div>
+              </div>
+            </div>
+            <div style={styles.statCard}>
+              <div style={styles.statIcon}>🚑</div>
+              <div style={styles.statInfo}>
+                <div style={styles.statValue}>{resources.filter(r => r.available).length}</div>
+                <div style={styles.statLabel}>Available</div>
+              </div>
+            </div>
+            <div style={styles.statCard}>
+              <div style={styles.statIcon}>⚡</div>
+              <div style={styles.statInfo}>
+                <div style={styles.statValue}>{incidents.filter(i => i.severity >= 4).length}</div>
+                <div style={styles.statLabel}>Critical</div>
+              </div>
+            </div>
+          </div>
         </div>
 
-        {/* Right: Controls and Panels */}
-        <div style={styles.sidebar}>
-          <NetworkControls 
-            currentMode={networkMode}
-            onModeChange={handleNetworkModeChange}
-          />
-          
-          {/* Surge Mode Alert */}
-          {intelligenceData && intelligenceData.surge && (
-            <SurgeModeAlert surgeMetrics={intelligenceData.surge} />
+        {/* Sidebar with Tabs */}
+        <div style={{
+          ...styles.sidebar,
+          width: sidebarCollapsed ? '60px' : '420px',
+        }}>
+          {/* Collapse Toggle */}
+          <button 
+            onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
+            style={styles.collapseBtn}
+            title={sidebarCollapsed ? "Expand Panel" : "Collapse Panel"}
+          >
+            {sidebarCollapsed ? '→' : '←'}
+          </button>
+
+          {!sidebarCollapsed && (
+            <>
+              {/* Tab Navigation */}
+              <div style={styles.tabNav}>
+                <button
+                  onClick={() => setActiveTab('overview')}
+                  style={{
+                    ...styles.tab,
+                    ...(activeTab === 'overview' ? styles.tabActive : {})
+                  }}
+                >
+                  📊 Overview
+                </button>
+                <button
+                  onClick={() => setActiveTab('incidents')}
+                  style={{
+                    ...styles.tab,
+                    ...(activeTab === 'incidents' ? styles.tabActive : {})
+                  }}
+                >
+                  🚨 Incidents
+                </button>
+                <button
+                  onClick={() => setActiveTab('resources')}
+                  style={{
+                    ...styles.tab,
+                    ...(activeTab === 'resources' ? styles.tabActive : {})
+                  }}
+                >
+                  🚑 Resources
+                </button>
+                <button
+                  onClick={() => setActiveTab('network')}
+                  style={{
+                    ...styles.tab,
+                    ...(activeTab === 'network' ? styles.tabActive : {})
+                  }}
+                >
+                  📡 Network
+                </button>
+              </div>
+
+              {/* Tab Content */}
+              <div style={styles.tabContent}>
+                {activeTab === 'overview' && (
+                  <div style={styles.tabPanel}>
+                    <StatisticsPanel incidents={incidents} resources={resources} />
+                    {intelligenceData && (
+                      <IntelligenceStatusPanel intelligenceData={intelligenceData} />
+                    )}
+                    <TimelineView incidents={incidents} />
+                  </div>
+                )}
+
+                {activeTab === 'incidents' && (
+                  <div style={styles.tabPanel}>
+                    <IncidentList incidents={incidents} resources={resources} />
+                  </div>
+                )}
+
+                {activeTab === 'resources' && (
+                  <div style={styles.tabPanel}>
+                    <ResourcePanel resources={resources} />
+                  </div>
+                )}
+
+                {activeTab === 'network' && (
+                  <div style={styles.tabPanel}>
+                    <NetworkControls 
+                      currentMode={networkMode}
+                      onModeChange={handleNetworkModeChange}
+                    />
+                    <NetworkMetricsPanel 
+                      networkMode={networkMode} 
+                      incidents={incidents}
+                      queueDepth={queueDepth}
+                    />
+                  </div>
+                )}
+              </div>
+            </>
           )}
-          
-          {/* Network Health Metrics */}
-          <NetworkMetricsPanel 
-            networkMode={networkMode} 
-            incidents={incidents}
-            queueDepth={queueDepth}
-          />
-          
-          {/* Intelligence Status */}
-          {intelligenceData && (
-            <IntelligenceStatusPanel intelligenceData={intelligenceData} />
-          )}
-          
-          <StatisticsPanel incidents={incidents} resources={resources} />
-          <ResourcePanel resources={resources} />
-          <TimelineView incidents={incidents} />
-          <IncidentList incidents={incidents} resources={resources} />
         </div>
       </div>
 
       <style>{`
         @keyframes pulse {
           0%, 100% { opacity: 1; }
-          50% { opacity: 0.6; }
+          50% { opacity: 0.7; }
+        }
+        @keyframes slideIn {
+          from { transform: translateY(-20px); opacity: 0; }
+          to { transform: translateY(0); opacity: 1; }
         }
       `}</style>
     </div>
@@ -305,65 +415,196 @@ const styles = {
     height: '100vh',
     display: 'flex',
     flexDirection: 'column',
-    backgroundColor: '#f3f4f6',
+    backgroundColor: '#f8fafc',
+    fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
   },
   header: {
-    background: 'linear-gradient(135deg, #1f2937 0%, #111827 100%)',
+    background: 'linear-gradient(135deg, #0f172a 0%, #1e293b 100%)',
     color: 'white',
-    padding: '1rem 2rem',
+    padding: '1.25rem 2rem',
     display: 'flex',
     justifyContent: 'space-between',
     alignItems: 'center',
-    boxShadow: '0 4px 6px rgba(0,0,0,0.2)',
+    boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
+    borderBottom: '1px solid rgba(255,255,255,0.1)',
   },
   headerLeft: {
     display: 'flex',
     flexDirection: 'column',
-    gap: '0.25rem',
+    gap: '0.375rem',
   },
   title: {
-    fontSize: '1.75rem',
-    fontWeight: 'bold',
+    fontSize: '1.875rem',
+    fontWeight: '700',
     letterSpacing: '-0.025em',
+    margin: 0,
+    textShadow: '0 2px 4px rgba(0,0,0,0.2)',
   },
   subtitle: {
     fontSize: '0.875rem',
-    color: '#d1d5db',
-    fontWeight: '400',
+    color: '#cbd5e1',
+    fontWeight: '500',
+    letterSpacing: '0.025em',
   },
-  headerInfo: {
+  headerRight: {
     display: 'flex',
-    gap: '1rem',
+    gap: '1.5rem',
     alignItems: 'center',
   },
-  badge: {
-    padding: '0.5rem 1rem',
-    borderRadius: '0.375rem',
-    backgroundColor: '#374151',
+  statusGroup: {
+    display: 'flex',
+    gap: '0.75rem',
+  },
+  statusBadge: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '0.5rem',
+    padding: '0.625rem 1rem',
+    borderRadius: '9999px',
+    fontSize: '0.8125rem',
+    fontWeight: '700',
+    color: 'white',
+    boxShadow: '0 2px 8px rgba(0,0,0,0.15)',
+    textTransform: 'uppercase',
+    letterSpacing: '0.05em',
+  },
+  statusDot: {
+    fontSize: '0.625rem',
+    animation: 'pulse 2s infinite',
+  },
+  clockBadge: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '0.5rem',
+    padding: '0.625rem 1rem',
+    borderRadius: '0.5rem',
+    backgroundColor: 'rgba(255,255,255,0.1)',
     fontSize: '0.875rem',
     fontWeight: '600',
-    boxShadow: '0 2px 4px rgba(0,0,0,0.1)',
+    backdropFilter: 'blur(10px)',
+    border: '1px solid rgba(255,255,255,0.2)',
   },
-  content: {
+  clockIcon: {
+    fontSize: '1rem',
+  },
+  mainContent: {
     flex: 1,
     display: 'flex',
     overflow: 'hidden',
+    gap: 0,
   },
-  mapContainer: {
+  mapSection: {
     flex: 1,
     position: 'relative',
-    boxShadow: 'inset 0 2px 4px rgba(0,0,0,0.05)',
+    backgroundColor: '#e2e8f0',
   },
-  sidebar: {
-    width: '450px',
+  quickStats: {
+    position: 'absolute',
+    top: '1.5rem',
+    left: '1.5rem',
+    display: 'flex',
+    gap: '1rem',
+    zIndex: 500,
+    animation: 'slideIn 0.5s ease-out',
+  },
+  statCard: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '0.75rem',
+    padding: '1rem 1.25rem',
     backgroundColor: 'white',
-    borderLeft: '2px solid #e5e7eb',
+    borderRadius: '0.75rem',
+    boxShadow: '0 4px 12px rgba(0,0,0,0.1)',
+    border: '1px solid #e2e8f0',
+    backdropFilter: 'blur(10px)',
+    minWidth: '140px',
+  },
+  statIcon: {
+    fontSize: '2rem',
+  },
+  statInfo: {
     display: 'flex',
     flexDirection: 'column',
+    gap: '0.125rem',
+  },
+  statValue: {
+    fontSize: '1.75rem',
+    fontWeight: '700',
+    color: '#0f172a',
+    lineHeight: 1,
+  },
+  statLabel: {
+    fontSize: '0.75rem',
+    color: '#64748b',
+    fontWeight: '600',
+    textTransform: 'uppercase',
+    letterSpacing: '0.05em',
+  },
+  sidebar: {
+    backgroundColor: 'white',
+    borderLeft: '1px solid #e2e8f0',
+    display: 'flex',
+    flexDirection: 'column',
+    position: 'relative',
+    transition: 'width 0.3s ease',
+    boxShadow: '-4px 0 12px rgba(0,0,0,0.08)',
+  },
+  collapseBtn: {
+    position: 'absolute',
+    left: '-16px',
+    top: '50%',
+    transform: 'translateY(-50%)',
+    width: '32px',
+    height: '64px',
+    backgroundColor: 'white',
+    border: '1px solid #e2e8f0',
+    borderRadius: '0.5rem 0 0 0.5rem',
+    cursor: 'pointer',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    fontSize: '1rem',
+    color: '#64748b',
+    boxShadow: '-2px 0 8px rgba(0,0,0,0.08)',
+    transition: 'all 0.2s ease',
+    zIndex: 10,
+  },
+  tabNav: {
+    display: 'flex',
+    backgroundColor: '#f8fafc',
+    borderBottom: '2px solid #e2e8f0',
+    padding: '0.5rem',
+    gap: '0.25rem',
+  },
+  tab: {
+    flex: 1,
+    padding: '0.75rem 0.5rem',
+    backgroundColor: 'transparent',
+    border: 'none',
+    borderRadius: '0.5rem',
+    fontSize: '0.8125rem',
+    fontWeight: '600',
+    color: '#64748b',
+    cursor: 'pointer',
+    transition: 'all 0.2s ease',
+    whiteSpace: 'nowrap',
+  },
+  tabActive: {
+    backgroundColor: 'white',
+    color: '#0f172a',
+    boxShadow: '0 2px 4px rgba(0,0,0,0.06)',
+  },
+  tabContent: {
+    flex: 1,
     overflowY: 'auto',
     overflowX: 'hidden',
-    boxShadow: '-4px 0 6px rgba(0,0,0,0.05)',
-  }
+  },
+  tabPanel: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '1rem',
+    padding: '1rem',
+  },
 };
 
 export default Dashboard;

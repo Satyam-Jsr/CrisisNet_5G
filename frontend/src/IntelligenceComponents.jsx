@@ -105,7 +105,7 @@ function AllocationReasonTooltip({ incidentId, visible = false, onClose }) {
 
   useEffect(() => {
     if (visible && incidentId) {
-      fetch(`http://localhost:8000/incident/${incidentId}/allocation_reason`)
+      fetch(`${window.location.protocol}//${window.location.hostname === 'localhost' ? 'localhost' : window.location.hostname}:8000/incident/${incidentId}/allocation_reason`)
         .then(res => res.json())
         .then(data => {
           setReason(data.allocation_reason);

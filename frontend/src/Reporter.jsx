@@ -1,12 +1,41 @@
 import React, { useState, useEffect } from 'react';
 
-const BACKEND_URL = 'http://localhost:8000';
+// Use dynamic backend URL - matches protocol (http/https)
+const BACKEND_URL = window.location.hostname === 'localhost' 
+  ? `${window.location.protocol}//localhost:8000` 
+  : `${window.location.protocol}//${window.location.hostname}:8000`;
 
 /**
  * Reporter Component - Mobile-Friendly Incident Reporter
  * Allows field responders to report incidents
  * Includes offline buffering and retry logic
  */
+// Incident types with icons and color coding
+const INCIDENT_TYPES = [
+  { id: 'fire', label: 'Fire', icon: '🔥', color: '#dc2626', bgColor: '#fee2e2' },
+  { id: 'medical', label: 'Medical Emergency', icon: '🏥', color: '#ef4444', bgColor: '#fecaca' },
+  { id: 'accident', label: 'Vehicle Accident', icon: '🚗', color: '#f97316', bgColor: '#fed7aa' },
+  { id: 'flood', label: 'Flood/Water', icon: '🌊', color: '#06b6d4', bgColor: '#cffafe' },
+  { id: 'earthquake', label: 'Earthquake', icon: '🏚️', color: '#8b5cf6', bgColor: '#ede9fe' },
+  { id: 'crime', label: 'Crime/Security', icon: '🚨', color: '#dc2626', bgColor: '#fee2e2' },
+  { id: 'collapse', label: 'Building Collapse', icon: '🏢', color: '#6b7280', bgColor: '#e5e7eb' },
+  { id: 'gas', label: 'Gas Leak', icon: '💨', color: '#eab308', bgColor: '#fef3c7' },
+  { id: 'power', label: 'Power Outage', icon: '⚡', color: '#f59e0b', bgColor: '#ffedd5' },
+  { id: 'evacuation', label: 'Evacuation Needed', icon: '🚶', color: '#ef4444', bgColor: '#fecaca' },
+  { id: 'chemical', label: 'Chemical Spill', icon: '☣️', color: '#84cc16', bgColor: '#ecfccb' },
+  { id: 'violence', label: 'Violence/Riot', icon: '⚠️', color: '#dc2626', bgColor: '#fee2e2' },
+  { id: 'missing', label: 'Missing Person', icon: '🔍', color: '#3b82f6', bgColor: '#dbeafe' },
+  { id: 'other', label: 'Other Emergency', icon: '📢', color: '#6b7280', bgColor: '#f3f4f6' },
+];
+
+const SEVERITY_LEVELS = [
+  { value: 1, label: 'Minor', color: '#10b981' },
+  { value: 2, label: 'Low', color: '#3b82f6' },
+  { value: 3, label: 'Moderate', color: '#f59e0b' },
+  { value: 4, label: 'Serious', color: '#f97316' },
+  { value: 5, label: 'Critical', color: '#dc2626' },
+];
+
 function Reporter() {
   const [formData, setFormData] = useState({
     type: 'fire',
@@ -20,6 +49,22 @@ function Reporter() {
   const [submitting, setSubmitting] = useState(false);
   const [message, setMessage] = useState(null);
   const [offlineQueue, setOfflineQueue] = useState([]);
+  const [showLocationPrompt, setShowLocationPrompt] = useState(false);
+  const [isOnline, setIsOnline] = useState(navigator.onLine);
+
+  // Monitor online/offline status
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   // Load offline queue from localStorage on mount
   useEffect(() => {
@@ -30,13 +75,20 @@ function Reporter() {
     
     // Try to sync queued items every 5 seconds
     const interval = setInterval(syncOfflineQueue, 5000);
+    
+    // Show location prompt on mobile only after 3 seconds
+    const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+    if (isMobile && !location) {
+      setTimeout(() => setShowLocationPrompt(true), 3000);
+    }
+    
     return () => clearInterval(interval);
   }, []);
 
   // Get current location
   const getCurrentLocation = () => {
     if (!navigator.geolocation) {
-      showMessage('Geolocation not supported', 'error');
+      showMessage('Geolocation not supported. Use test location or manual entry.', 'error');
       return;
     }
 
@@ -54,14 +106,49 @@ function Reporter() {
           longitude: loc.longitude.toFixed(6),
         }));
         setGettingLocation(false);
-        showMessage('Location acquired', 'success');
+        showMessage('✅ Location acquired!', 'success');
       },
       (error) => {
         setGettingLocation(false);
-        showMessage('Failed to get location', 'error');
-        console.error(error);
+        let errorMsg = '';
+        switch(error.code) {
+          case error.PERMISSION_DENIED:
+            errorMsg = '🔒 Location permission denied. Click "Allow" if prompted, or use Test Location below.';
+            break;
+          case error.POSITION_UNAVAILABLE:
+            errorMsg = '📍 Location unavailable. Use Test Location button below.';
+            break;
+          case error.TIMEOUT:
+            errorMsg = '⏱️ Request timeout. Try again or use Test Location.';
+            break;
+          default:
+            errorMsg = '⚠️ Could not get location. Use Test Location button below.';
+        }
+        showMessage(errorMsg, 'warning');
+        console.error('Geolocation error:', error);
+      },
+      {
+        enableHighAccuracy: true,
+        timeout: 10000,
+        maximumAge: 0
       }
     );
+  };
+
+  // Use test location (Chennai, VIT area)
+  const useTestLocation = () => {
+    const testLoc = {
+      latitude: 13.0827,
+      longitude: 80.2707
+    };
+    setLocation(testLoc);
+    setFormData(prev => ({
+      ...prev,
+      latitude: testLoc.latitude.toFixed(6),
+      longitude: testLoc.longitude.toFixed(6),
+    }));
+    setShowLocationPrompt(false);
+    showMessage('📍 Using Chennai test location', 'success');
   };
 
   // Show message
@@ -97,7 +184,8 @@ function Reporter() {
 
       if (response.ok) {
         const result = await response.json();
-        showMessage(`Incident reported! ID: ${result.incident.id}`, 'success');
+        const incidentType = INCIDENT_TYPES.find(t => t.id === formData.type);
+        showMessage(`✅ ${incidentType.icon} ${incidentType.label} reported! ID: ${result.incident.id}`, 'success');
         
         // Reset form
         setFormData({
@@ -159,6 +247,14 @@ function Reporter() {
   return (
     <div style={styles.container}>
       <div style={styles.header}>
+        <div style={{display: 'flex', justifyContent: 'flex-end', marginBottom: '1rem'}}>
+          <div style={{
+            ...styles.statusBadge,
+            backgroundColor: isOnline ? '#10b981' : '#ef4444',
+          }}>
+            {isOnline ? '🟢 Online' : '🔴 Offline'}
+          </div>
+        </div>
         <h1 style={styles.title}>📱 Field Reporter</h1>
         <p style={styles.subtitle}>CrisisNet 5G Mobile Interface</p>
       </div>
@@ -174,60 +270,147 @@ function Reporter() {
           {message.text}
         </div>
       )}
+      
+      {/* Mobile location prompt modal */}
+      {showLocationPrompt && (
+        <div style={styles.modalOverlay}>
+          <div style={styles.modalContent}>
+            <h3 style={{marginTop: 0, color: '#1f2937'}}>📍 Choose Location Method</h3>
+            <p style={{color: '#6b7280', lineHeight: '1.6', fontSize: '14px'}}>
+              Mobile browsers block GPS on non-HTTPS sites.
+            </p>
+            <div style={{display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '20px'}}>
+              <button onClick={useTestLocation} style={{...styles.modalButton, backgroundColor: '#10b981'}}>
+                🗺️ Use Test Location (Instant)
+              </button>
+              <button onClick={() => setShowLocationPrompt(false)} style={{...styles.modalButton, backgroundColor: '#9ca3af'}}>
+                ✏️ Enter Coordinates Manually
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {offlineQueue.length > 0 && (
         <div style={styles.queueAlert}>
-          <strong>⏳ {offlineQueue.length}</strong> report(s) queued for retry
+          <div style={{fontSize: '1.5rem', marginBottom: '0.5rem'}}>⏳</div>
+          <div>
+            <strong>{offlineQueue.length}</strong> report(s) queued for retry
+          </div>
+          <div style={{fontSize: '0.75rem', marginTop: '0.5rem', opacity: 0.8}}>
+            Automatically retrying every 5 seconds...
+          </div>
         </div>
       )}
 
       <form onSubmit={handleSubmit} style={styles.form}>
         <div style={styles.formGroup}>
           <label style={styles.label}>Incident Type</label>
-          <select
-            value={formData.type}
-            onChange={(e) => setFormData({ ...formData, type: e.target.value })}
-            style={styles.select}
-          >
-            <option value="fire">🔥 Fire</option>
-            <option value="accident">🚗 Accident</option>
-            <option value="flood">🌊 Flood</option>
-            <option value="medical">🏥 Medical Emergency</option>
-            <option value="other">⚠️ Other</option>
-          </select>
+          <div style={styles.incidentGrid}>
+            {INCIDENT_TYPES.map(type => (
+              <div
+                key={type.id}
+                onClick={() => setFormData({ ...formData, type: type.id })}
+                style={{
+                  ...styles.incidentCard,
+                  backgroundColor: formData.type === type.id ? type.bgColor : '#f9fafb',
+                  borderColor: formData.type === type.id ? type.color : '#e5e7eb',
+                  borderWidth: formData.type === type.id ? '3px' : '2px',
+                  boxShadow: formData.type === type.id ? `0 4px 12px ${type.color}40` : '0 2px 4px rgba(0,0,0,0.05)',
+                }}
+              >
+                <div style={{fontSize: '2rem', marginBottom: '0.25rem'}}>{type.icon}</div>
+                <div style={{
+                  ...styles.cardLabel,
+                  color: formData.type === type.id ? type.color : '#374151',
+                  fontWeight: formData.type === type.id ? '700' : '600',
+                }}>
+                  {type.label}
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
 
         <div style={styles.formGroup}>
-          <label style={styles.label}>Severity: {formData.severity}/5</label>
-          <input
-            type="range"
-            min="1"
-            max="5"
-            value={formData.severity}
-            onChange={(e) => setFormData({ ...formData, severity: e.target.value })}
-            style={styles.slider}
-          />
-          <div style={styles.severityLabels}>
-            <span>Low</span>
-            <span>Critical</span>
+          <label style={styles.label}>
+            Severity: <span style={{color: SEVERITY_LEVELS[formData.severity - 1].color, fontWeight: 'bold'}}>
+              {SEVERITY_LEVELS[formData.severity - 1].label}
+            </span>
+          </label>
+          <div style={styles.severityGrid}>
+            {SEVERITY_LEVELS.map(level => (
+              <div
+                key={level.value}
+                onClick={() => setFormData({ ...formData, severity: level.value })}
+                style={{
+                  ...styles.severityCard,
+                  backgroundColor: formData.severity === level.value ? level.color : '#f9fafb',
+                  borderColor: formData.severity === level.value ? level.color : '#e5e7eb',
+                  color: formData.severity === level.value ? 'white' : '#374151',
+                  borderWidth: formData.severity === level.value ? '3px' : '2px',
+                  fontWeight: formData.severity === level.value ? '700' : '600',
+                }}
+              >
+                {level.label}
+              </div>
+            ))}
           </div>
         </div>
 
         <div style={styles.formGroup}>
           <label style={styles.label}>Location</label>
-          <button
-            type="button"
-            onClick={getCurrentLocation}
-            disabled={gettingLocation}
-            style={styles.locationButton}
-          >
-            {gettingLocation ? '📍 Getting location...' : '📍 Get Current Location'}
-          </button>
+          
+          {/* Quick access to test location with emphasis */}
+          <div style={{...styles.recommendedBox, backgroundColor: '#dbeafe', color: '#1e40af', border: '2px solid #3b82f6'}}>
+            <strong>💡 Tip:</strong> Try <strong>Get GPS</strong> first (works on desktop). Use <strong>Test Location</strong> if blocked.
+          </div>
+          
+          <div style={styles.buttonRow}>
+            <button
+              type="button"
+              onClick={getCurrentLocation}
+              disabled={gettingLocation}
+              style={{...styles.locationButton, flex: 1}}
+            >
+              {gettingLocation ? '📍 Getting...' : '📍 Get GPS'}
+            </button>
+            <button
+              type="button"
+              onClick={useTestLocation}
+              style={{...styles.testLocationButton, flex: 1}}
+            >
+              🗺️ Test Location
+            </button>
+          </div>
+          
+          {/* Help info - shown when no location yet */}
+          {!location && (
+            <div style={styles.helpBox}>
+              <div style={{fontSize: '13px', marginBottom: '8px'}}>
+                <strong>📍 How to Set Location:</strong>
+              </div>
+              <div style={{fontSize: '12px', lineHeight: '1.6'}}>
+                <p style={{margin: '4px 0'}}>
+                  <strong>✅ Desktop (Edge/Chrome):</strong> Click "Get GPS" → Allow when prompted
+                </p>
+                <p style={{margin: '4px 0'}}>
+                  <strong>📱 Mobile:</strong> Click "Test Location" for instant access
+                </p>
+                <p style={{margin: '8px 0 4px 0', fontSize: '11px', color: '#6b7280', fontStyle: 'italic'}}>
+                  (Mobile browsers require HTTPS for GPS)
+                </p>
+              </div>
+            </div>
+          )}
           
           {location && (
             <div style={styles.coordinates}>
-              <p>Lat: {location.latitude.toFixed(6)}</p>
-              <p>Lng: {location.longitude.toFixed(6)}</p>
+              <p>✅ Lat: {location.latitude.toFixed(6)}</p>
+              <p>✅ Lng: {location.longitude.toFixed(6)}</p>
+              <p style={{fontSize: '12px', color: '#6b7280', marginTop: '4px'}}>
+                📍 Chennai area {location.latitude === 13.0827 ? '(Test)' : '(GPS)'}
+              </p>
             </div>
           )}
 
@@ -256,16 +439,33 @@ function Reporter() {
           disabled={submitting || !formData.latitude || !formData.longitude}
           style={{
             ...styles.submitButton,
-            opacity: (submitting || !formData.latitude || !formData.longitude) ? 0.5 : 1
+            opacity: (submitting || !formData.latitude || !formData.longitude) ? 0.5 : 1,
+            cursor: (submitting || !formData.latitude || !formData.longitude) ? 'not-allowed' : 'pointer',
           }}
         >
-          {submitting ? '⏳ Submitting...' : '🚨 Report Incident'}
+          {submitting ? '⏳ Submitting...' : `🚨 Report ${INCIDENT_TYPES.find(t => t.id === formData.type)?.icon} Incident`}
         </button>
       </form>
 
       <div style={styles.footer}>
-        <p>Reports are sent in real-time to the command center</p>
-        <p>Offline reports will be retried automatically</p>
+        <div style={styles.footerCard}>
+          <div style={{fontSize: '1.5rem', marginBottom: '0.5rem'}}>✅</div>
+          <p style={{fontWeight: '600', fontSize: '0.875rem', color: '#374151'}}>
+            Real-time Crisis Reporting
+          </p>
+          <p style={{fontSize: '0.75rem', marginTop: '0.5rem'}}>
+            Reports are instantly transmitted to the command center for AI-powered resource allocation
+          </p>
+        </div>
+        <div style={styles.footerCard}>
+          <div style={{fontSize: '1.5rem', marginBottom: '0.5rem'}}>🔄</div>
+          <p style={{fontWeight: '600', fontSize: '0.875rem', color: '#374151'}}>
+            Offline Support
+          </p>
+          <p style={{fontSize: '0.75rem', marginTop: '0.5rem'}}>
+            Reports are queued when offline and automatically synchronized when connection is restored
+          </p>
+        </div>
       </div>
     </div>
   );
@@ -276,6 +476,9 @@ const styles = {
     minHeight: '100vh',
     backgroundColor: '#f3f4f6',
     padding: '1rem',
+    overflowY: 'auto',
+    WebkitOverflowScrolling: 'touch', // Smooth scrolling on iOS
+    fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
   },
   header: {
     background: 'linear-gradient(135deg, #dc2626 0%, #991b1b 100%)',
@@ -285,6 +488,15 @@ const styles = {
     marginBottom: '1rem',
     textAlign: 'center',
     boxShadow: '0 10px 25px rgba(220, 38, 38, 0.3)',
+  },
+  statusBadge: {
+    display: 'inline-block',
+    padding: '0.5rem 1rem',
+    borderRadius: '9999px',
+    fontSize: '0.75rem',
+    fontWeight: '700',
+    color: 'white',
+    boxShadow: '0 2px 4px rgba(0,0,0,0.2)',
   },
   title: {
     fontSize: '2rem',
@@ -299,18 +511,21 @@ const styles = {
   },
   message: {
     padding: '1rem',
-    borderRadius: '0.5rem',
+    borderRadius: '0.75rem',
     marginBottom: '1rem',
-    fontWeight: '500',
+    fontWeight: '600',
     textAlign: 'center',
+    boxShadow: '0 4px 6px rgba(0,0,0,0.1)',
   },
   queueAlert: {
     backgroundColor: '#fef3c7',
     color: '#92400e',
     padding: '1rem',
-    borderRadius: '0.5rem',
+    borderRadius: '0.75rem',
     marginBottom: '1rem',
     textAlign: 'center',
+    fontWeight: '600',
+    boxShadow: '0 4px 6px rgba(0,0,0,0.05)',
   },
   form: {
     backgroundColor: 'white',
@@ -320,14 +535,50 @@ const styles = {
     border: '1px solid #e5e7eb',
   },
   formGroup: {
-    marginBottom: '1.5rem',
+    marginBottom: '2rem',
   },
   label: {
     display: 'block',
-    fontSize: '0.875rem',
+    fontSize: '1rem',
+    fontWeight: '700',
+    color: '#111827',
+    marginBottom: '0.75rem',
+  },
+  incidentGrid: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(2, 1fr)',
+    gap: '0.875rem',
+  },
+  incidentCard: {
+    padding: '1rem',
+    borderRadius: '0.75rem',
+    border: '2px solid #e5e7eb',
+    textAlign: 'center',
+    cursor: 'pointer',
+    transition: 'all 0.2s ease',
+    userSelect: 'none',
+    boxShadow: '0 2px 4px rgba(0,0,0,0.05)',
+  },
+  cardLabel: {
+    fontSize: '0.75rem',
     fontWeight: '600',
-    color: '#374151',
-    marginBottom: '0.5rem',
+    lineHeight: '1.2',
+  },
+  severityGrid: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(5, 1fr)',
+    gap: '0.5rem',
+  },
+  severityCard: {
+    padding: '0.75rem 0.25rem',
+    borderRadius: '0.5rem',
+    border: '2px solid #e5e7eb',
+    textAlign: 'center',
+    cursor: 'pointer',
+    transition: 'all 0.2s ease',
+    fontSize: '0.7rem',
+    fontWeight: '600',
+    userSelect: 'none',
   },
   select: {
     width: '100%',
@@ -348,24 +599,63 @@ const styles = {
     color: '#6b7280',
     marginTop: '0.25rem',
   },
+  buttonRow: {
+    display: 'flex',
+    gap: '8px',
+    marginBottom: '12px',
+  },
   locationButton: {
-    width: '100%',
-    padding: '0.75rem',
+    padding: '0.875rem',
     backgroundColor: '#3b82f6',
     color: 'white',
     border: 'none',
-    borderRadius: '0.5rem',
+    borderRadius: '0.75rem',
     fontSize: '1rem',
     fontWeight: '600',
     cursor: 'pointer',
+    transition: 'all 0.2s ease',
+    boxShadow: '0 4px 6px rgba(59, 130, 246, 0.3)',
+  },
+  testLocationButton: {
+    padding: '0.875rem',
+    backgroundColor: '#10b981',
+    color: 'white',
+    border: 'none',
+    borderRadius: '0.75rem',
+    fontSize: '1rem',
+    fontWeight: '600',
+    cursor: 'pointer',
+    transition: 'all 0.2s ease',
+    boxShadow: '0 4px 6px rgba(16, 185, 129, 0.3)',
+  },
+  recommendedBox: {
+    backgroundColor: '#d1fae5',
+    color: '#065f46',
+    padding: '0.875rem',
+    borderRadius: '0.75rem',
+    fontSize: '0.875rem',
+    marginBottom: '0.75rem',
+    textAlign: 'center',
+    border: '2px solid #10b981',
+  },
+  helpBox: {
+    backgroundColor: '#fef3c7',
+    color: '#78350f',
+    padding: '1rem',
+    borderRadius: '0.75rem',
+    fontSize: '0.875rem',
+    marginTop: '0.75rem',
+    border: '1px solid #fbbf24',
   },
   coordinates: {
     marginTop: '0.75rem',
-    padding: '0.75rem',
-    backgroundColor: '#f3f4f6',
-    borderRadius: '0.5rem',
+    padding: '1rem',
+    backgroundColor: '#f0fdf4',
+    borderRadius: '0.75rem',
     fontSize: '0.875rem',
-    color: '#374151',
+    color: '#14532d',
+    border: '2px solid #86efac',
+    fontWeight: '600',
   },
   manualInput: {
     marginTop: '0.75rem',
@@ -375,29 +665,68 @@ const styles = {
   input: {
     flex: 1,
     padding: '0.75rem',
-    border: '1px solid #d1d5db',
+    border: '2px solid #d1d5db',
     borderRadius: '0.5rem',
     fontSize: '0.875rem',
   },
   submitButton: {
     width: '100%',
-    padding: '1rem',
+    padding: '1.25rem',
     backgroundColor: '#dc2626',
     color: 'white',
     border: 'none',
-    borderRadius: '0.5rem',
+    borderRadius: '0.75rem',
     fontSize: '1.125rem',
     fontWeight: 'bold',
     cursor: 'pointer',
-    transition: 'opacity 0.2s',
+    transition: 'all 0.2s ease',
+    boxShadow: '0 10px 20px rgba(220, 38, 38, 0.3)',
   },
   footer: {
     marginTop: '1.5rem',
-    padding: '1rem',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '1rem',
+  },
+  footerCard: {
+    backgroundColor: 'white',
+    padding: '1.5rem',
+    borderRadius: '0.75rem',
     textAlign: 'center',
-    fontSize: '0.75rem',
-    color: '#6b7280',
-    lineHeight: '1.6',
+    boxShadow: '0 4px 6px rgba(0,0,0,0.05)',
+    border: '1px solid #e5e7eb',
+  },
+  modalOverlay: {
+    position: 'fixed',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    display: 'flex',
+    justifyContent: 'center',
+    alignItems: 'center',
+    zIndex: 1000,
+  },
+  modalContent: {
+    backgroundColor: 'white',
+    padding: '2rem',
+    borderRadius: '1rem',
+    maxWidth: '400px',
+    width: '90%',
+    boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.1)',
+  },
+  modalButton: {
+    padding: '0.875rem',
+    color: 'white',
+    border: 'none',
+    borderRadius: '0.75rem',
+    fontSize: '1rem',
+    fontWeight: '600',
+    cursor: 'pointer',
+    width: '100%',
+    transition: 'all 0.2s ease',
+    boxShadow: '0 4px 6px rgba(0,0,0,0.1)',
   }
 };
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, useMap, Circle, Polyline } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -165,6 +165,11 @@ function AutoFitBounds({ incidents, resources }) {
   return null;
 }
 
+// Backend URL for mobile support - matches protocol (http/https)
+const BACKEND_URL = window.location.hostname === 'localhost' 
+  ? `${window.location.protocol}//localhost:8000` 
+  : `${window.location.protocol}//${window.location.hostname}:8000`;
+
 /**
  * MapView Component
  * Displays incidents (red) and resources (blue) on interactive map
@@ -173,16 +178,50 @@ function AutoFitBounds({ incidents, resources }) {
 function MapView({ incidents, resources }) {
   const [routes, setRoutes] = useState({});
   const [loadingRoutes, setLoadingRoutes] = useState(false);
+  const [resolvingIds, setResolvingIds] = useState(new Set());
   
   // Default center: Chennai, India
   const defaultCenter = [13.0827, 80.2707];
+  
+  // Handle incident resolution
+  const handleResolve = async (incidentId) => {
+    if (resolvingIds.has(incidentId)) return; // Prevent double-click
+    
+    if (!window.confirm('✅ Mark this incident as resolved?\n\nThis will free up the assigned resource.')) return;
+    
+    setResolvingIds(prev => new Set(prev).add(incidentId));
+    
+    try {
+      const response = await fetch(`${BACKEND_URL}/incident/${incidentId}/resolve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' }
+      });
+      
+      if (response.ok) {
+        const data = await response.json();
+        console.log('✅ Incident resolved:', data);
+        // WebSocket will handle UI update
+      } else {
+        alert('❌ Failed to resolve incident');
+      }
+    } catch (error) {
+      console.error('Error resolving incident:', error);
+      alert('Error: ' + error.message);
+    } finally {
+      setResolvingIds(prev => {
+        const newSet = new Set(prev);
+        newSet.delete(incidentId);
+        return newSet;
+      });
+    }
+  };
 
   // Fetch routes for all active assignments
   useEffect(() => {
     const fetchRoutes = async () => {
       try {
         setLoadingRoutes(true);
-        const response = await fetch('http://localhost:8000/routes/all');
+        const response = await fetch(`${BACKEND_URL}/routes/all`);
         if (response.ok) {
           const data = await response.json();
           if (data.success) {
@@ -301,7 +340,7 @@ function MapView({ incidents, resources }) {
         <AutoFitBounds incidents={incidents} resources={resources} />
 
         {/* Incident Markers with animated circles and connection lines */}
-        {incidents.map((incident) => {
+        {incidents.filter(i => i.status !== 'resolved').map((incident) => {
           const incidentPos = [incident.latitude, incident.longitude];
           const assignedResource = resources.find(r => r.id === incident.assigned_resource_id);
           const severityColor = getSeverityColor(incident.severity);
@@ -366,7 +405,7 @@ function MapView({ incidents, resources }) {
                   );
                 }
                 
-                // Fallback: straight line if route not available
+                // Fallback: straight line if route not available (more visible)
                 return (
                   <Polyline
                     positions={[
@@ -374,10 +413,10 @@ function MapView({ incidents, resources }) {
                       incidentPos
                     ]}
                     pathOptions={{
-                      color: '#94a3b8',
-                      weight: 2,
-                      opacity: 0.4,
-                      dashArray: '5, 10',
+                      color: severityColor,
+                      weight: 3,
+                      opacity: 0.7,
+                      dashArray: '10, 8',
                       dashOffset: '0'
                     }}
                   />
@@ -500,6 +539,50 @@ function MapView({ incidents, resources }) {
                       }}>
                         🕒 {new Date(incident.timestamp).toLocaleString()}
                       </p>
+                      
+                      {/* Resolve Button */}
+                      {incident.status !== 'resolved' && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleResolve(incident.id);
+                          }}
+                          disabled={resolvingIds.has(incident.id)}
+                          style={{
+                            width: '100%',
+                            marginTop: '10px',
+                            padding: '10px',
+                            background: resolvingIds.has(incident.id)
+                              ? 'linear-gradient(135deg, #9ca3af 0%, #6b7280 100%)'
+                              : 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
+                            color: 'white',
+                            border: 'none',
+                            borderRadius: '6px',
+                            cursor: resolvingIds.has(incident.id) ? 'not-allowed' : 'pointer',
+                            fontSize: '14px',
+                            fontWeight: 'bold',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: '8px',
+                            transition: 'all 0.2s',
+                            boxShadow: resolvingIds.has(incident.id) ? 'none' : '0 2px 4px rgba(16, 185, 129, 0.3)'
+                          }}
+                          onMouseEnter={(e) => {
+                            if (!resolvingIds.has(incident.id)) {
+                              e.target.style.transform = 'scale(1.03)';
+                              e.target.style.boxShadow = '0 4px 8px rgba(16, 185, 129, 0.4)';
+                            }
+                          }}
+                          onMouseLeave={(e) => {
+                            e.target.style.transform = 'scale(1)';
+                            e.target.style.boxShadow = resolvingIds.has(incident.id) ? 'none' : '0 2px 4px rgba(16, 185, 129, 0.3)';
+                          }}
+                        >
+                          <span style={{ fontSize: '18px' }}>✅</span>
+                          {resolvingIds.has(incident.id) ? 'Resolving...' : 'Mark as Resolved'}
+                        </button>
+                      )}
                     </div>
                   </div>
                 </Popup>

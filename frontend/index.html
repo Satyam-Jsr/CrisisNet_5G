@@ -15,12 +15,14 @@
       
       body {
         font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
-        overflow: hidden;
+        overflow-x: hidden; /* Prevent horizontal scroll only */
+        overflow-y: auto; /* Allow vertical scroll */
+        -webkit-overflow-scrolling: touch; /* Smooth scrolling on iOS */
       }
       
       #root {
         width: 100vw;
-        height: 100vh;
+        min-height: 100vh; /* Changed from height to min-height */
       }
     </style>
   </head>

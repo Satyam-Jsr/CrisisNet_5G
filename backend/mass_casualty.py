@@ -193,7 +193,7 @@ def detect_mass_casualty_event(incidents: List[Incident]) -> Optional[MassCasual
     now = datetime.now()
     recent_incidents = [
         inc for inc in incidents
-        if (now - inc.reported_time).total_seconds() <= MASS_CASUALTY_TIME_WINDOW
+        if (now - inc.timestamp).total_seconds() <= MASS_CASUALTY_TIME_WINDOW
     ]
     
     if len(recent_incidents) < MASS_CASUALTY_MIN_INCIDENTS:

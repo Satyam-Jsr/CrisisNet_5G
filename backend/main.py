@@ -9,7 +9,7 @@ from datetime import datetime
 import uuid
 import json
 import asyncio
-from typing import List
+from typing import List, Dict
 
 from models import Incident, Resource, NetworkMode, INITIAL_RESOURCES
 from allocation import allocate_resource
@@ -36,6 +36,12 @@ app.add_middleware(
 # In-memory storage (use database in production)
 incidents: List[Incident] = []
 resources: List[Resource] = [r.model_copy() for r in INITIAL_RESOURCES]
+
+# Store initial resource positions for restoration after resolution
+initial_positions = {r.id: (r.latitude, r.longitude) for r in INITIAL_RESOURCES}
+
+# Cache routes when first calculated (before resource moves)
+route_cache: Dict[str, Dict] = {}
 
 # WebSocket connection manager
 class ConnectionManager:
@@ -92,6 +98,7 @@ async def root():
 async def report_incident(incident: Incident):
     """
     Report a new incident from the field
+    Applies network simulation (degraded delay, offline rejection)
     
     Args:
         incident: Incident data from mobile reporter
@@ -100,6 +107,17 @@ async def report_incident(incident: Incident):
         Created incident with assignment details
     """
     try:
+        # Check network availability first
+        if not network_sim.is_network_available():
+            # In offline mode, reject with 503 so frontend can queue
+            raise HTTPException(
+                status_code=503,
+                detail="Network offline - report will be queued for retry"
+            )
+        
+        # Apply network delay for degraded mode
+        await network_sim.apply_network_delay()
+        
         # Generate unique ID and timestamp
         incident.id = str(uuid.uuid4())[:8]
         incident.timestamp = datetime.now()
@@ -115,7 +133,7 @@ async def report_incident(incident: Incident):
             matched_incident.severity = merged.severity
             matched_incident.latitude = merged.latitude
             matched_incident.longitude = merged.longitude
-            matched_incident.description = f"{matched_incident.description} | UPDATED: {incident.description}"
+            # Note: description field removed from model
             
             # Record statistics
             duplicate_detection.duplicate_reports[incident.id] = {
@@ -291,6 +309,21 @@ async def report_incident(incident: Incident):
                     if not route_info:
                         # Fallback to ETA estimate
                         route_info = await pathfinding.calculate_eta(assigned_resource, incident)
+                    
+                    # Cache the route for later retrieval
+                    if route_info:
+                        route_key = f"{assigned_resource.id}->{incident.id}"
+                        route_cache[route_key] = {
+                            "route": route_info,
+                            "eta_display": pathfinding.format_eta_display(route_info["duration_minutes"]),
+                            "color": pathfinding.get_route_color(route_info["duration_minutes"])
+                        }
+                    
+                    # Move resource to incident location (simulates dispatch)
+                    # In a real system, this would update gradually as the resource moves
+                    assigned_resource.latitude = incident.latitude
+                    assigned_resource.longitude = incident.longitude
+                    
                 except Exception as e:
                     print(f"Route calculation failed: {e}")
         
@@ -449,19 +482,34 @@ async def resolve_incident(incident_id: str):
         raise HTTPException(status_code=404, detail="Incident not found")
     
     # Find and free assigned resource
+    freed_resource = None
     if incident.assigned_resource_id:
         resource = next((r for r in resources if r.id == incident.assigned_resource_id), None)
         if resource:
             resource.available = True
             intel.clear_resource_cooldown(resource.id)
+            
+            # Clear cached route for this assignment
+            route_key = f"{resource.id}->{incident.id}"
+            if route_key in route_cache:
+                del route_cache[route_key]
+            
+            # Restore resource to its original position
+            if resource.id in initial_positions:
+                original_lat, original_lon = initial_positions[resource.id]
+                resource.latitude = original_lat
+                resource.longitude = original_lon
+            
+            freed_resource = resource
     
     # Update incident status
     incident.status = "resolved"
     
-    # Broadcast update
+    # Broadcast update with resource information
     await manager.broadcast({
         "type": "incident_resolved",
-        "incident": incident.model_dump(mode='json')
+        "incident": incident.model_dump(mode='json'),
+        "freed_resource": freed_resource.model_dump(mode='json') if freed_resource else None
     })
     
     return {
@@ -602,61 +650,47 @@ async def get_route_for_incident(resource_id: str, incident_id: str):
 async def get_all_active_routes():
     """
     Get routes for all currently deployed resources
+    Returns cached routes calculated from original positions
     
     Returns:
         Dictionary of routes for all active assignments
     """
     # Find all deployed resources and their assignments
-    assignments = []
+    active_routes = {}
+    
     for resource in resources:
         if not resource.available:
             # Find assigned incident
             incident = next(
-                (i for i in incidents if i.assigned_resource_id == resource.id),
+                (i for i in incidents if i.assigned_resource_id == resource.id and i.status != 'resolved'),
                 None
             )
             if incident:
-                assignments.append((resource, incident))
-    
-    if not assignments:
-        return {
-            "success": True,
-            "routes": {},
-            "count": 0
-        }
-    
-    # Get all routes in parallel
-    routes = await pathfinding.get_multiple_routes(assignments)
-    
-    # Format response
-    formatted_routes = {}
-    for key, route_data in routes.items():
-        if route_data:
-            formatted_routes[key] = {
-                "route": route_data,
-                "eta_display": pathfinding.format_eta_display(route_data["duration_minutes"]),
-                "color": pathfinding.get_route_color(route_data["duration_minutes"])
-            }
+                route_key = f"{resource.id}->{incident.id}"
+                # Use cached route if available
+                if route_key in route_cache:
+                    active_routes[route_key] = route_cache[route_key]
     
     return {
         "success": True,
-        "routes": formatted_routes,
-        "count": len(formatted_routes)
+        "routes": active_routes,
+        "count": len(active_routes)
     }
 
 
 @app.post("/route/cache/clear")
-async def clear_route_cache():
+async def clear_route_cache_endpoint():
     """
     Clear the route cache (useful after resource relocation)
     
     Returns:
         Success message
     """
-    pathfinding.route_cache.clear()
+    route_cache.clear()
     return {
         "success": True,
-        "message": "Route cache cleared"
+        "message": "Route cache cleared",
+        "cleared_count": len(route_cache)
     }
 
 
@@ -680,16 +714,18 @@ async def inject_crisis_scenario(scenario_data: dict):
     created_incidents = []
     
     for inc_data in scenario_data.get("incidents", []):
+        # Convert severity string to int
+        severity_map = {"low": 1, "medium": 2, "high": 3, "critical": 4}
+        severity_val = inc_data.get("severity", 3)
+        if isinstance(severity_val, str):
+            severity_val = severity_map.get(severity_val.lower(), 3)
+        
         incident = Incident(
             id=str(uuid.uuid4())[:8],
-            incident_type=inc_data["type"],
-            severity=inc_data["severity"],
-            description=f"JUDGE SCENARIO: {inc_data.get('description', 'Injected incident')}",
+            type=inc_data["type"],
+            severity=severity_val,
             latitude=inc_data["lat"],
             longitude=inc_data["lon"],
-            location=f"Lat: {inc_data['lat']}, Lon: {inc_data['lon']}",
-            reporter_name="Judge",
-            reporter_contact="Judge Control",
             timestamp=datetime.now(),
             status="pending"
         )
@@ -701,7 +737,7 @@ async def inject_crisis_scenario(scenario_data: dict):
         await manager.broadcast(json.dumps({
             "type": "new_incident",
             "incident": incident.model_dump(),
-            "message": f"JUDGE INJECTED: {incident.incident_type} incident"
+            "message": f"JUDGE INJECTED: {incident.type} incident"
         }))
     
     return {
@@ -812,16 +848,18 @@ async def trigger_demo_scenario(scenario_name: str):
         created_incidents = []
         
         for inc_template in scenario["incidents"]:
+            # Convert severity string to int
+            severity_map = {"low": 1, "medium": 2, "high": 3, "critical": 4}
+            severity_val = inc_template.get("severity", 3)
+            if isinstance(severity_val, str):
+                severity_val = severity_map.get(severity_val.lower(), 3)
+            
             incident = Incident(
                 id=str(uuid.uuid4())[:8],
-                incident_type=inc_template["type"],
-                severity=inc_template["severity"],
-                description=f"MASS CASUALTY SCENARIO: {scenario['name']}",
+                type=inc_template["type"],
+                severity=severity_val,
                 latitude=scenario["center"][0] + inc_template["offset"][0],
                 longitude=scenario["center"][1] + inc_template["offset"][1],
-                location=f"Mass Casualty Zone",
-                reporter_name="Judge",
-                reporter_contact="Judge Control",
                 timestamp=datetime.now(),
                 status="pending"
             )
@@ -910,3 +948,42 @@ async def resolve_mass_casualty(event_id: str):
     raise HTTPException(status_code=404, detail="Event not found")
 
 
+@app.post("/system/reset")
+async def reset_system():
+    """Reset system - clear all incidents and restore all resources to original positions"""
+    global incidents, resources
+    
+    # Clear all incidents
+    incidents.clear()
+    
+    # Reset resources to original positions and availability
+    resources.clear()
+    resources.extend([r.model_copy() for r in INITIAL_RESOURCES])
+    
+    # Clear module states
+    duplicate_detection.incident_reports.clear()
+    duplicate_detection.delayed_reports.clear()
+    route_blocking.active_blocks.clear()
+    mass_casualty.mass_casualty_events.clear()
+    route_cache.clear()
+    
+    # Clear intelligence engine caches
+    intel.resource_cooldowns.clear()
+    intel.allocation_reasons.clear()
+    intel.incident_timestamps.clear()
+    intel.escalation_timers.clear()
+    intel.incident_clusters.clear()
+    
+    # Broadcast reset
+    await manager.broadcast(json.dumps({
+        "type": "system_reset",
+        "message": "System reset - all data cleared, resources restored"
+    }))
+    
+    return {
+        "success": True,
+        "message": "System reset complete - resources restored to original positions",
+        "incidents_cleared": True,
+        "resources_freed": len(resources),
+        "timestamp": datetime.now().isoformat()
+    }

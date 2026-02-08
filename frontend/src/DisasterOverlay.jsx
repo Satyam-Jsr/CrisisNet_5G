@@ -1,7 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { Circle, Popup } from 'react-leaflet';
 
-const API_URL = 'http://localhost:8000';
+const API_URL = window.location.hostname === 'localhost' 
+  ? `${window.location.protocol}//localhost:8000` 
+  : `${window.location.protocol}//${window.location.hostname}:8000`;
 
 /**
  * DisasterOverlay - Shows mass casualty events and blocked areas on the map

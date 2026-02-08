@@ -1,7 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import './JudgePanel.css';
 
-const API_URL = 'http://localhost:8000';
+const API_URL = window.location.hostname === 'localhost' 
+  ? `${window.location.protocol}//localhost:8000` 
+  : `${window.location.protocol}//${window.location.hostname}:8000`;
 
 function JudgePanel() {
   const [selectedScenario, setSelectedScenario] = useState('');
@@ -22,6 +24,56 @@ function JudgePanel() {
   });
   const [message, setMessage] = useState('');
   const [isVisible, setIsVisible] = useState(false);
+  const [incidents, setIncidents] = useState([]);
+  const [resolvingIds, setResolvingIds] = useState(new Set());
+
+  // Fetch incidents when panel becomes visible
+  useEffect(() => {
+    if (isVisible) {
+      fetchIncidents();
+      const interval = setInterval(fetchIncidents, 2000);
+      return () => clearInterval(interval);
+    }
+  }, [isVisible]);
+
+  const fetchIncidents = async () => {
+    try {
+      const response = await fetch(`${API_URL}/incidents`);
+      const data = await response.json();
+      setIncidents(data);
+    } catch (error) {
+      console.error('Failed to fetch incidents:', error);
+    }
+  };
+
+  const handleResolveIncident = async (incidentId) => {
+    if (!window.confirm(`Resolve incident ${incidentId}?`)) {
+      return;
+    }
+
+    setResolvingIds(prev => new Set([...prev, incidentId]));
+
+    try {
+      const response = await fetch(`${API_URL}/incident/${incidentId}/resolve`, {
+        method: 'POST'
+      });
+      
+      if (response.ok) {
+        setMessage(`✅ Incident ${incidentId} resolved!`);
+        fetchIncidents();
+      } else {
+        throw new Error('Failed to resolve');
+      }
+    } catch (error) {
+      setMessage(`❌ Error resolving incident: ${error.message}`);
+    } finally {
+      setResolvingIds(prev => {
+        const next = new Set(prev);
+        next.delete(incidentId);
+        return next;
+      });
+    }
+  };
 
   const handleTriggerScenario = async (scenario) => {
     try {
@@ -107,6 +159,67 @@ function JudgePanel() {
               {message}
             </div>
           )}
+
+          {/* Active Incidents Management */}
+          <div className="judge-section" style={{backgroundColor: '#e8f5e9', borderLeft: '4px solid #4caf50'}}>
+            <h3>📋 Active Incidents ({incidents.filter(i => i.status !== 'resolved').length})</h3>
+            <div style={{maxHeight: '400px', overflowY: 'auto'}}>
+              {incidents.filter(i => i.status !== 'resolved').length === 0 ? (
+                <p style={{textAlign: 'center', color: '#666', padding: '1rem'}}>
+                  No active incidents
+                </p>
+              ) : (
+                incidents
+                  .filter(i => i.status !== 'resolved')
+                  .slice()
+                  .reverse()
+                  .map(incident => (
+                    <div 
+                      key={incident.id}
+                      style={{
+                        padding: '0.75rem',
+                        marginBottom: '0.5rem',
+                        backgroundColor: 'white',
+                        border: '1px solid #ddd',
+                        borderRadius: '4px',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center'
+                      }}
+                    >
+                      <div style={{flex: 1}}>
+                        <div style={{fontWeight: 'bold', marginBottom: '0.25rem'}}>
+                          {incident.type === 'medical' && '🚑'} 
+                          {incident.type === 'fire' && '🚒'} 
+                          {incident.type === 'security' && '🚓'} 
+                          {' '}{incident.id}
+                        </div>
+                        <div style={{fontSize: '0.85rem', color: '#666'}}>
+                          Severity: {incident.severity} | Status: {incident.status}
+                          {incident.assigned_resource_id && ` | Resource: ${incident.assigned_resource_id}`}
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => handleResolveIncident(incident.id)}
+                        disabled={resolvingIds.has(incident.id)}
+                        style={{
+                          padding: '0.5rem 1rem',
+                          backgroundColor: resolvingIds.has(incident.id) ? '#ccc' : '#4caf50',
+                          color: 'white',
+                          border: 'none',
+                          borderRadius: '4px',
+                          cursor: resolvingIds.has(incident.id) ? 'not-allowed' : 'pointer',
+                          fontWeight: 'bold',
+                          fontSize: '0.85rem'
+                        }}
+                      >
+                        {resolvingIds.has(incident.id) ? 'Resolving...' : '✓ Resolve'}
+                      </button>
+                    </div>
+                  ))
+              )}
+            </div>
+          </div>
 
           {/* Predefined Scenarios */}
           <div className="judge-section">

@@ -20,9 +20,11 @@ async def apply_network_delay():
     """
     if NETWORK_MODE == "degraded":
         # Simulate 2-second delay due to poor network conditions
+        print("⚠️ Network degraded - applying 2s delay...")
         await asyncio.sleep(2)
     elif NETWORK_MODE == "offline":
-        # In offline mode, operations should queue
+        # In offline mode, operations should be blocked
+        print("❌ Network offline - operation blocked")
         pass
 
 
